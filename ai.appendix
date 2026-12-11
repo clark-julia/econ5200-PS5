@@ -1,0 +1,261 @@
+*Model and date:* Claude sonnet 5.5 12/11/2026
+
+*Version 1 prompt:*
+[Prep] Act as a data scientist who has deployed uplift models for
+retention targeting and has seen them fail.
+
+[Request] I have a churn model and simulated data where the true
+response to a discount is heterogeneous and uncorrelated with churn
+risk, and the discount was given at random to half the customers.
+Implement a two-model uplift estimator (a T-learner) -- separate
+models for treated and control, differenced -- and a single-model
+S-learner alternative -- one model with the discount as a feature,
+scored with it switched on and off -- then produce a Qini curve
+comparing both against targeting by predicted churn risk.
+
+[Iterate] scikit-learn and numpy. Reuse my feature matrix and my
+recorded true uplift so I can score the estimators against truth.
+
+[Mechanism Check] Explain what data an uplift model REQUIRES that a
+churn model does not, and why fitting one on purely observational
+data does not solve the identification problem I described.
+
+[Evaluate] On my data, how much better is uplift targeting than risk
+targeting, and do the two estimators recover the true
+heterogeneity or just noise?
+
+*Reply:*
+I don't have your feature matrix or recorded uplift in this chat, so I haven't scored anything on your data. uplift_qini.py has the whole pipeline: python uplift_qini.py data.npz with keys X, w, churn, true_uplift, or call evaluate(X, w, churn, true_uplift). It uses out-of-fold predictions throughout. The numbers below come from a synthetic stand-in I built to match your setup (random 50/50 assignment, uplift driven by a feature that doesn't drive churn). Treat them as what to expect, not your result.
+
+What the script does
+
+T-learner: separate gradient-boosted models for treated and control, score = p(churn | control) − p(churn | treated).
+S-learner: one model with the discount as a feature, score = p(churn | off) − p(churn | on).
+Risk baseline: a churn model that ignores the discount.
+Two Qini views: an empirical curve from observed outcomes, which is what you'd see in production, and a noise-free curve built from your true uplift.
+Noise checks: Spearman correlation against truth with a permutation null, plus predicted vs. true uplift by score decile.
+
+I'm assuming true_uplift is the reduction in churn probability (positive = discount helps). Flip the sign if yours is the reverse.
+
+Results on the stand-in (n = 20k, top 20% treated)
+
+	Expected customers retained	Spearman vs truth
+Risk targeting	−98	−0.29
+T-learner	+313	0.66
+S-learner	+340	0.83
+Oracle	+394	1.00
+Risk targeting loses to treating nobody. Even when true uplift is independent of risk, the risk model ends up anti-correlated with it. It was fit on data where half the customers got the discount, so the uplift driver shows up as a "low churn" signal. A risk model fit on control customers only would land near zero instead. It still wouldn't beat random.
+Both estimators recover real heterogeneity. Their correlations are far outside the permutation null of about 0.014.
+The T-learner gets the ranking right but exaggerates magnitudes. Its top decile predicts +0.18 against a true +0.08, and its bottom decile predicts −0.14 against a true −0.04. Each model's noise gets differenced, so extreme scores are inflated. Use it for ranking, not for sizing offers.
+The S-learner ranks better but is compressed. Trees can ignore the discount feature, which shrinks estimates toward zero. If uplift were weak or the treatment feature rarely got split on, it would degrade into a noisy risk model. That's why you check the permutation null on your data.
+
+Mechanism check
+
+What uplift needs that churn doesn't: outcomes for both treatment states under a known assignment rule, which is a counterfactual. Each customer is observed under only one state, so individual uplift is never observed. It's recovered only because randomization makes treated and control comparable within every feature region. A churn model needs only (X, churn).
+Why observational data doesn't fix this: if past discounts went to customers flagged as likely to churn, treatment is correlated with risk. A model then reads "discounted customers churn more" as the discount's effect, or its absence. Conditioning on X only works if every confounder is in X, and the sign and size of heterogeneity can be wrong, not just noisy. Randomization is what removes that confound. Without it you'd need to model the assignment propensity and assume no unmeasured confounding, which you can't test.
+
+On your data, the key numbers to look at are the "true gain top 20%" column and Spearman against the null. If the T-learner's correlation isn't clearly above the null, a sample-size problem is likely. The S-learner's correlation tells you whether tree regularization is hiding the discount effect. Run it and I can help interpret the output.
+
+*Version 2 prompt:*
+
+[Prep] Act as a data scientist who has deployed uplift models for retention targeting and has seen them fail.
+
+[Request] I have a churn model and simulated data where the true response to a discount is heterogeneous and uncorrelated with churn risk, and the discount was given at random to half the customers. Implement a two-model uplift estimator (a T-learner) -- separate models for treated and control, differenced -- and a single-model S-learner alternative -- one model with the discount as a feature, scored with it switched on and off -- then produce a Qini curve comparing both against targeting by predicted churn risk.
+
+[Iterate] scikit-learn and numpy. Reuse my feature matrix and my recorded true uplift so I can score the estimators against truth. Do not simulate new data: use my customers DataFrame (10,000 rows, make_customers(10_000, seed=42)) and my existing train/test split (70/30, stratified on churn, random_state=0). Features are cp.NUM = ["tenure_months", "monthly_fee", "logins_30d", "support_tickets", "days_since_login"] and cp.CAT = ["segment", "plan"]; monthly_fee and days_since_login have gaps, so every model goes through cp.build_pipeline(...) from src/churn_pipeline.py. The treatment is discount (0/1), the outcome is churn, and the true uplift is effect = p_no - p_disc. build_pipeline refuses the discount column by design, so the S-learner needs its own preprocessing that passes discount through. The churn-risk baseline is my Phase 1 model, not a new model fitted on controls.
+
+[Mechanism Check] Explain what data an uplift model REQUIRES that a churn model does not, and why fitting one on purely observational data does not solve the identification problem I described.
+
+[Evaluate] On my data, how much better is uplift targeting than risk targeting, and do the two estimators recover the true heterogeneity or just noise? My true uplift is never negative: it is 0.14 for price_sensitive, 0.05 for core and exactly 0 for loyal and new_user. Report true value at 5-50% depth in dollars (
+20 per discount) beside risk targeting, compare each estimator's mean uplift by segment with the truth, and say whether 3,000 test customers are enough to tell the estimators apart.
+
+*Reply:*
+Both files are attached: uplift_phase2.py is the one you run, and it imports helpers from uplift_qini.py, so keep them in the same folder.
+
+python
+import src.churn_pipeline as cp
+from uplift_phase2 import run
+run(cp, customers, train, test, model)
+
+I never saw your customers, cp or model, so I haven't run this on your data and have no results for you. I only smoke-tested it on mock data with your schema to confirm it executes, and I'm not reporting those numbers. It prints the table you asked for and saves qini_phase2.png:
+
+Value by depth: true customers saved at 5–50% depth for risk, T-learner, S-learner and the oracle, in customers and dollars.
+Segment table: your stated uplifts, the true mean effect, each estimator's mean uplift, and who lands in the top 20%.
+Can 3,000 tell them apart: a paired bootstrap over test customers, plus refits on resampled training data.
+
+Three assumptions to check:
+
+cp.build_pipeline(estimator): I assumed it takes an estimator and returns an unfitted Pipeline. If it builds its own classifier, edit fit_t.
+S-learner preprocessing: it mirrors that with median imputation (plus missing indicators) and one-hot encoding, and passes discount through. If yours imputes differently, change fit_s.
+Dollars: you wrote "20 per discount", so I set VALUE = 20 (per customer saved) and COST = 0 at the top of the file. If $20 is the cost of a discount, set COST = 20 and put your real value of a saved customer in VALUE.
+
+Send me the printed output and I'll interpret it.
+
+"""
+T-learner / S-learner vs your Phase 1 churn model, scored on `test` against recorded `effect`.
+
+    import src.churn_pipeline as cp
+    from uplift_phase2 import run
+    run(cp, customers, train, test, model)
+
+Needs uplift_qini.py (same folder) for the Qini / true-gain helpers.
+
+ASSUMPTIONS to check against your code (marked ASSUME):
+  - cp.build_pipeline(estimator) returns an unfitted sklearn Pipeline for cp.NUM + cp.CAT
+  - `model` is your fitted Phase 1 pipeline: model.predict_proba(df[NUM+CAT])[:, 1]
+  - effect = p_no - p_disc = REDUCTION in churn probability (positive = discount helps)
+"""
+import numpy as np
+import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import HistGradientBoostingClassifier as HGB
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
+
+from uplift_qini import qini_curve, auc, true_gain_curve, spearman
+
+VALUE = 20.0   # $ per customer saved  (set to your real figure)
+COST = 0.0     # $ per discount given  (set to your real figure; net = VALUE*saved - COST*treated)
+DEPTHS = np.round(np.arange(0.05, 0.55, 0.05), 2)
+TRUE_SEG = {"price_sensitive": 0.14, "core": 0.05, "loyal": 0.0, "new_user": 0.0}
+
+
+def clf(seed=0):
+    return HGB(max_depth=3, learning_rate=0.05, max_iter=200,
+               min_samples_leaf=50, random_state=seed)
+
+
+# ---------- learners ----------
+def fit_t(cp, tr, seed=0):
+    feats = cp.NUM + cp.CAT
+    return {a: cp.build_pipeline(clf(seed))                 # ASSUME signature
+            .fit(tr.loc[tr.discount == a, feats], tr.loc[tr.discount == a, "churn"])
+            for a in (0, 1)}
+
+
+def score_t(m, d, cp):
+    X = d[cp.NUM + cp.CAT]
+    return m[0].predict_proba(X)[:, 1] - m[1].predict_proba(X)[:, 1]
+
+
+def fit_s(cp, tr, seed=0):
+    # build_pipeline rejects `discount`, so mirror its preprocessing and pass discount through
+    pre = ColumnTransformer([
+        ("num", SimpleImputer(strategy="median", add_indicator=True), cp.NUM),
+        ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), cp.CAT),
+        ("trt", "passthrough", ["discount"])])
+    cols = cp.NUM + cp.CAT + ["discount"]
+    return Pipeline([("pre", pre), ("clf", clf(seed))]).fit(tr[cols], tr["churn"])
+
+
+def score_s(m, d, cp):
+    cols = cp.NUM + cp.CAT + ["discount"]
+    off = m.predict_proba(d.assign(discount=0)[cols])[:, 1]
+    on = m.predict_proba(d.assign(discount=1)[cols])[:, 1]
+    return off - on
+
+
+# ---------- evaluation ----------
+def gain_at(score, effect, depth):
+    return true_gain_curve(score, effect)[int(round(depth * len(score)))]
+
+
+def run(cp, customers, train, test, model, reps_test=500, reps_train=20, seed=0, out="qini_phase2.png"):
+    rng = np.random.default_rng(seed)
+    w, y, eff = test.discount.values, test.churn.values, test.effect.values
+    seg = test.segment.values
+    n = len(test)
+
+    sc = {"Risk (Phase 1)": model.predict_proba(test[cp.NUM + cp.CAT])[:, 1],
+          "T-learner": score_t(fit_t(cp, train, seed), test, cp),
+          "S-learner": score_s(fit_s(cp, train, seed), test, cp)}
+    names = list(sc)
+
+    print(f"test n={n}  treated={w.mean():.2f}  mean effect={eff.mean():.4f}  "
+          f"corr(effect, risk score)={spearman(eff, sc['Risk (Phase 1)']):+.3f}\n")
+
+    # 1) true value by depth (noise-free, from recorded effect)
+    print(f"True value by depth: customers saved | net $ (VALUE={VALUE:g}, COST={COST:g})")
+    gains = {k: true_gain_curve(v, eff) for k, v in sc.items()}
+    gains["Oracle"] = true_gain_curve(eff, eff)
+    hdr = f"{'depth':>6s}" + "".join(f"{k:>26s}" for k in gains)
+    print(hdr)
+    for d in DEPTHS:
+        k = int(round(d * n))
+        print(f"{d:6.0%}" + "".join(f"{g[k]:12.1f} |{VALUE * g[k] - COST * k:11.0f}" for g in gains.values()))
+
+    # 2) overall recovery
+    print("\nRecovery vs truth:   Spearman   empirical Qini area   null95(|rho|)")
+    for k, s in sc.items():
+        x, q = qini_curve(s, w, y)
+        null = np.percentile([abs(spearman(rng.permutation(s), eff)) for _ in range(300)], 95)
+        print(f"  {k:16s}{spearman(s, eff):9.3f}{auc(x, q - q[-1] * x):18.1f}{null:15.3f}")
+
+    # 3) segment means and who gets targeted at 20% depth
+    k20 = int(round(0.2 * n))
+    print("\nMean uplift by segment (true value vs estimators) and share of top-20% targeted:")
+    print(f"{'segment':16s}{'stated':>8s}{'true':>8s}{'T':>8s}{'S':>8s}   share of top20%: risk / T / S / oracle")
+    tops = {k: np.argsort(-v, kind='stable')[:k20] for k, v in sc.items()}
+    tops["Oracle"] = np.argsort(-eff, kind="stable")[:k20]
+    for sg in sorted(np.unique(seg)):
+        m = seg == sg
+        shares = " / ".join(f"{(seg[tops[k]] == sg).mean():.2f}"
+                            for k in ("Risk (Phase 1)", "T-learner", "S-learner", "Oracle"))
+        print(f"{sg:16s}{TRUE_SEG.get(sg, np.nan):8.3f}{eff[m].mean():8.3f}"
+              f"{sc['T-learner'][m].mean():8.3f}{sc['S-learner'][m].mean():8.3f}   {shares}   (n={m.sum()})")
+
+    # 4) can n=3,000 separate the estimators?
+    pairs = [("T-learner", "S-learner"), ("T-learner", "Risk (Phase 1)"), ("S-learner", "Risk (Phase 1)")]
+    print("\nPaired bootstrap over test customers (models fixed), 95% CI of difference:")
+    print("  A - B                          true saved @20%            empirical Qini area")
+    d_true = {p: [] for p in pairs}
+    d_q = {p: [] for p in pairs}
+    for _ in range(reps_test):
+        i = rng.integers(0, n, n)
+        g = {k: gain_at(v[i], eff[i], 0.2) for k, v in sc.items()}
+        qa = {}
+        for k, v in sc.items():
+            x, q = qini_curve(v[i], w[i], y[i])
+            qa[k] = auc(x, q - q[-1] * x)
+        for p in pairs:
+            d_true[p].append(g[p[0]] - g[p[1]])
+            d_q[p].append(qa[p[0]] - qa[p[1]])
+    for p in pairs:
+        f = lambda a: f"{np.mean(a):8.1f} [{np.percentile(a, 2.5):7.1f},{np.percentile(a, 97.5):7.1f}]"
+        print(f"  {p[0]:>10s} - {p[1]:<16s}{f(d_true[p])}   {f(d_q[p])}")
+
+    # 5) training-set variance: refit both learners on bootstrap resamples of train
+    print(f"\nRefit variance ({reps_train} bootstrap refits of train, scored on same test): true saved @20%")
+    g_t, g_s = [], []
+    for r in range(reps_train):
+        tr = train.iloc[rng.integers(0, len(train), len(train))]
+        g_t.append(gain_at(score_t(fit_t(cp, tr, r), test, cp), eff, 0.2))
+        g_s.append(gain_at(score_s(fit_s(cp, tr, r), test, cp), eff, 0.2))
+    g_t, g_s = np.array(g_t), np.array(g_s)
+    print(f"  T: {g_t.mean():.1f} +/- {g_t.std():.1f}   S: {g_s.mean():.1f} +/- {g_s.std():.1f}   "
+          f"P(S>T)={np.mean(g_s > g_t):.2f}   oracle={gains['Oracle'][k20]:.1f}   "
+          f"risk={gains['Risk (Phase 1)'][k20]:.1f}")
+
+    # plot
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(1, 2, figsize=(11, 4))
+    for k, s in sc.items():
+        x, q = qini_curve(s, w, y)
+        ax[0].plot(x, q, label=k)
+        ax[1].plot(np.arange(n + 1) / n, gains[k], label=k)
+    ax[0].plot([0, 1], [0, q[-1]], "gray", ls="--", label="Random")  # q[-1] is score-independent
+    ax[1].plot(np.arange(n + 1) / n, gains["Oracle"], "k:", label="Oracle")
+    ax[1].plot([0, 1], [0, gains["Oracle"][-1]], "gray", ls="--", label="Random")
+    ax[0].set_title("Empirical Qini (observed outcomes)")
+    ax[1].set_title("True value (recorded effect)")
+    for a in ax:
+        a.set_xlabel("fraction discounted (highest score first)")
+        a.legend()
+    ax[0].set_ylabel("customers saved vs. treating nobody")
+    ax[1].set_ylabel("expected customers saved")
+    fig.tight_layout()
+    fig.savefig(out, dpi=130)
+    return sc
